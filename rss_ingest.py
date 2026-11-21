@@ -2714,6 +2714,36 @@ def load_dedup_alias_snapshot(path: str = "") -> DedupAliasSnapshot:
                 continue
             alias_to_group[key] = group_id
 
+    if not path:
+        snap_path = clean_feishu_value(getattr(config, "KEYWORD_SNAPSHOT_PATH", "")).strip()
+        if snap_path:
+            try:
+                snap_file = Path(snap_path)
+                if snap_file.is_file():
+                    snap_raw = json.loads(snap_file.read_text(encoding="utf-8-sig"))
+                    if isinstance(snap_raw, dict) and int(snap_raw.get("schema_version") or 0) >= 2:
+                        for entry in snap_raw.get("entries") or []:
+                            if not isinstance(entry, dict):
+                                continue
+                            cid = str(entry.get("record_id") or "").strip()
+                            cname = str(entry.get("canonical_name") or "").strip()
+                            aliases = [str(a).strip() for a in (entry.get("aliases") or []) if isinstance(a, str) and str(a).strip()]
+                            names = list(dict.fromkeys([n for n in [cname, *aliases] if n]))
+                            if not cid or len(names) < 2:
+                                continue
+                            gid = f"kw_snap::{cid}"
+                            keys = [k for k in (_compact_dedup_keyword(n) for n in names) if k]
+                            if len(keys) < 2 or any(k in alias_to_group and alias_to_group[k] != gid for k in keys):
+                                continue
+                            group_to_names[gid] = names
+                            for k in keys:
+                                alias_to_group[k] = gid
+                        snap_gen = str(snap_raw.get("generated_at") or "").strip()
+                        if snap_gen:
+                            version = f"{version}+snap:{snap_gen}" if version else f"snap:{snap_gen}"
+            except Exception as exc:
+                log(f"[TextDedup] keyword snapshot alias merge skipped: {exc}")
+
     for key in ambiguous_keys:
         alias_to_group.pop(key, None)
     return DedupAliasSnapshot(version=version, alias_to_group=alias_to_group, group_to_names=group_to_names)
@@ -3804,8 +3834,14 @@ def original_keyword_record_ids_from_expanded(
     return originals or link_ids
 
 
+def _feishu_keyword_table_id() -> str:
+    if not getattr(config, "ENABLE_FEISHU_KEYWORD_TABLE", True):
+        return ""
+    return clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip()
+
+
 def prefetch_keyword_index(tenant_token: str) -> Dict[str, KeywordRecord]:
-    table_id = clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip()
+    table_id = _feishu_keyword_table_id()
     if not table_id:
         return {}
     records = list_bitable_records(
@@ -3827,7 +3863,7 @@ def prefetch_keyword_index(tenant_token: str) -> Dict[str, KeywordRecord]:
 
 
 def prefetch_keyword_index_for_ingest(tenant_token: str) -> Dict[str, KeywordRecord]:
-    table_id = clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip()
+    table_id = _feishu_keyword_table_id()
     if not table_id:
         return {}
     if getattr(config, "ENABLE_KEYWORD_SNAPSHOT_INDEX", True):
@@ -3846,7 +3882,7 @@ def prefetch_keyword_index_for_ingest(tenant_token: str) -> Dict[str, KeywordRec
 
 def lookup_keyword_record_by_name(name: str, tenant_token: str) -> Optional[KeywordRecord]:
     clean_name = clean_feishu_value(name).strip()
-    table_id = clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip()
+    table_id = _feishu_keyword_table_id()
     if not clean_name or not table_id:
         return None
     filter_obj = {
@@ -3893,7 +3929,7 @@ def ensure_keyword_records(
     keyword_lock: threading.Lock,
     first_seen_ms: Optional[int] = None,
 ) -> List[str]:
-    table_id = clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip()
+    table_id = _feishu_keyword_table_id()
     if not table_id:
         return []
 
@@ -5391,7 +5427,7 @@ def _main(sopilot_receipt=None) -> int:
         return 1
 
     keyword_index: Dict[str, KeywordRecord] = {}
-    if clean_feishu_value(getattr(config, "FEISHU_KEYWORD_TABLE_ID", "")).strip():
+    if _feishu_keyword_table_id():
         try:
             keyword_index = prefetch_keyword_index_for_ingest(tenant_token)
             log(f"[Keyword] prefetched aliases: {len(keyword_index)}")

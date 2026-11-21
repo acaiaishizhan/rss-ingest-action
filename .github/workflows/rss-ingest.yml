@@ -176,6 +176,7 @@ jobs:
           FEISHU_RSS_TABLE_ID: ${{ secrets.FEISHU_RSS_TABLE_ID }}
           FEISHU_FILTERED_TABLE_ID: ${{ secrets.FEISHU_FILTERED_TABLE_ID }}
           FEISHU_KEYWORD_TABLE_ID: ${{ secrets.FEISHU_KEYWORD_TABLE_ID }}
+          ENABLE_FEISHU_KEYWORD_TABLE: "false"
           FEISHU_NOTIFY_TABLE_ID: ${{ secrets.FEISHU_NOTIFY_TABLE_ID }}
           FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
         run: python rss_ingest.py
