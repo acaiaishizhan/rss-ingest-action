@@ -48,7 +48,7 @@ def validate_ark_keys(
         raise RuntimeError("ARK_API_KEY and ARK_API_KEY_2 must be distinct")
 
     base_url = str(
-        env.get("ARK_BASE_URL") or "https://ark.cn-beijing.volces.com/api/coding/v3"
+        env.get("ARK_BASE_URL") or "https://ark.cn-beijing.volces.com/api/plan/v3"
     ).rstrip("/")
     model = str(env.get("ARK_MODEL") or "ark-code-latest").strip()
     payload = {

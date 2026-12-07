@@ -71,7 +71,7 @@ FEISHU_NEWS_TABLE_ID =
 FEISHU_RSS_TABLE_ID =
 LLM_PROVIDER = ark
 ARK_API_KEY =
-ARK_BASE_URL = https://ark.cn-beijing.volces.com/api/coding/v3
+ARK_BASE_URL = https://ark.cn-beijing.volces.com/api/plan/v3
 ARK_MODEL = deepseek-v4-flash
 ```
 
@@ -102,7 +102,7 @@ ENABLE_TRIAGE_SCORE_GATE = true
 TRIAGE_MIN_SCORE = 3.8
 SCREEN_PROVIDER =
 ARK_API_KEY =
-ARK_BASE_URL = https://ark.cn-beijing.volces.com/api/coding/v3
+ARK_BASE_URL = https://ark.cn-beijing.volces.com/api/plan/v3
 ARK_MODEL = deepseek-v4-flash
 DEEPSEEK_SCREEN_MODEL =
 LOCAL_SCREEN_KEYWORDS_ADDENDUM_PATH =

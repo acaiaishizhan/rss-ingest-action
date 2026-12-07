@@ -689,7 +689,7 @@ def test_analyze_with_llm_falls_back_to_ark_after_ollama_failures(monkeypatch):
         payloads.append(json)
         if url == "http://localhost:11434/v1/chat/completions":
             return DummyResponse(503, text="ollama unavailable")
-        if url == "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions":
+        if url == "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions":
             return DummyResponse(
                 200,
                 {
@@ -721,7 +721,7 @@ def test_analyze_with_llm_falls_back_to_ark_after_ollama_failures(monkeypatch):
     monkeypatch.setattr(rss_ingest.config, "OLLAMA_FALLBACK_MODEL", "", raising=False)
     monkeypatch.setattr(rss_ingest.config, "OLLAMA_FALLBACK_PROVIDER", "ark", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY", "ark-key", raising=False)
-    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/coding/v3", raising=False)
+    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/plan/v3", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_MODEL", "deepseek-v4-flash", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_RETRIES", 3, raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_DISABLE_THINKING", True, raising=False)
@@ -737,7 +737,7 @@ def test_analyze_with_llm_falls_back_to_ark_after_ollama_failures(monkeypatch):
     )
 
     ollama_calls = [url for url in calls if url == "http://localhost:11434/v1/chat/completions"]
-    ark_calls = [url for url in calls if url == "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions"]
+    ark_calls = [url for url in calls if url == "https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions"]
 
     assert result["action"] == "ingest"
     assert result["_provider_used"] == "ark"
@@ -772,7 +772,7 @@ def test_ark_retries_empty_content_parse_failure(monkeypatch):
     monkeypatch.setattr(rss_ingest.time, "sleep", lambda *args, **kwargs: None)
     monkeypatch.setattr(rss_ingest, "notify_parse_error", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not notify")), raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY", "ark-key", raising=False)
-    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/coding/v3", raising=False)
+    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/plan/v3", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_MODEL", "deepseek-v4-flash", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_RETRIES", 1, raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_PARSE_RETRIES", 2, raising=False)
@@ -812,7 +812,7 @@ def test_ark_round_robins_starting_key_and_fails_over(monkeypatch):
     monkeypatch.setattr(rss_ingest, "_http_post", fake_post)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY", "ark-key-a", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY_2", "ark-key-b", raising=False)
-    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/coding/v3", raising=False)
+    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/plan/v3", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_MODEL", "deepseek-v4-flash", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_RETRIES", 2, raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_PARSE_RETRIES", 1, raising=False)
@@ -866,7 +866,7 @@ def test_ark_invalid_subscription_falls_through_to_the_other_key(monkeypatch):
     monkeypatch.setattr(rss_ingest, "_http_post", fake_post)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY", "ark-key-expired", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY_2", "ark-key-good", raising=False)
-    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/coding/v3", raising=False)
+    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/plan/v3", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_MODEL", "ark-code-latest", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_RETRIES", 1, raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_PARSE_RETRIES", 1, raising=False)
@@ -898,7 +898,7 @@ def test_ark_content_filter_empty_content_does_not_retry_or_notify(monkeypatch):
     monkeypatch.setattr(rss_ingest.requests, "post", fake_post)
     monkeypatch.setattr(rss_ingest, "notify_parse_error", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not notify")), raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_API_KEY", "ark-key", raising=False)
-    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/coding/v3", raising=False)
+    monkeypatch.setattr(rss_ingest.config, "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/plan/v3", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_MODEL", "deepseek-v4-flash", raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_RETRIES", 1, raising=False)
     monkeypatch.setattr(rss_ingest.config, "ARK_PARSE_RETRIES", 3, raising=False)
