@@ -250,3 +250,24 @@ def test_markdown_and_card_parsers_use_small_official_endpoints():
     assert [entry["title"] for entry in xai] == ["xAI API 更新：Grok 4.5"]
     assert artificial[0]["published"] == "Fri, 10 Jul 2026 00:00:00 GMT"
     assert metr[0]["title"] == "METR：Model B evaluation"
+
+
+def test_fal_changelog_parses_launches_removals_and_breaking_updates():
+    base = "https://fal.ai/changelog"
+    sample = (
+        '<article data-cl-date="2026-12-10" data-cl-timestamp="2026-12-10T08:00:00.000Z" '
+        'data-cl-source-classes="cl-entry" data-cl-kind="launch" data-cl-title="FLUX 3.1 Video Fast" '
+        'id="launch-2026-12-10-abc" data-cl-endpoints="[{&quot;id&quot;:&quot;blackforestlabs/flux-3.1/fast/text-to-video&quot;}]">'
+        '<div>Generate video with sound up to 4K.</div></article>'
+        '<article data-cl-date="2026-12-10" data-cl-timestamp="2026-12-10T05:00:00.000Z" '
+        'data-cl-source-classes="cl-entry" data-cl-kind="updated" data-cl-title="Minor schema tweak" '
+        'id="updated-2026-12-10-minor"><div>Updates Minor schema tweak Input schema changed.</div></article>'
+        '<article data-cl-date="2026-12-12" data-cl-timestamp="2026-12-12T03:23:39.000Z" '
+        'data-cl-source-classes="cl-entry" data-cl-kind="updated" data-cl-title="Nano Edit API updated" '
+        'id="updated-2026-12-12-req"><div>Updates Action required Nano Edit API updated Now required: image_urls.</div></article>'
+    )
+    entries = html_watch.parse_html_entries(sample, base)
+    assert len(entries) == 2
+    assert entries[0]["title"] == "fal.ai 新模型上线：FLUX 3.1 Video Fast"
+    assert "blackforestlabs/flux-3.1/fast/text-to-video" in entries[0]["summary"]
+    assert entries[1]["title"] == "fal.ai 接口变更：Nano Edit API updated"

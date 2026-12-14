@@ -176,6 +176,8 @@ def parse_html_entries(raw_html: str, base_url: str) -> List[Dict[str, Any]]:
         return _parse_artificial_analysis_articles(raw_html, base_url)
     if "metr.org/blog" in base:
         return _parse_metr_blog(raw_html, base_url)
+    if "fal.ai/changelog" in base:
+        return _parse_fal_changelog(raw_html, base_url)
 
     collector = _AnchorCollector()
     collector.feed(raw_html or "")
@@ -814,3 +816,64 @@ def _source_jitter_ms(source: Dict[str, Any]) -> int:
         return 0
     digest = hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()
     return (30 + (int(digest[:4], 16) % 91)) * 1000
+
+
+def _parse_fal_changelog(raw_html: str, base_url: str) -> List[Dict[str, Any]]:
+    article_re = re.compile(
+        r'<article\b(?P<attrs>[^>]*data-cl-source-classes=["\']cl-entry["\'][^>]*)>(?P<body>.*?)</article>',
+        flags=re.I | re.S,
+    )
+    attr_re = re.compile(r'([a-zA-Z0-9_-]+)=["\']([^"\']*)["\']')
+    kind_labels = {
+        "launch": "新模型上线",
+        "removed": "模型下架",
+        "deprecated": "即将废弃",
+        "platform": "平台更新",
+        "updated": "接口变更",
+    }
+    root_url = base_url.split("#", 1)[0]
+    out: List[Dict[str, Any]] = []
+    for match in article_re.finditer(raw_html or ""):
+        attrs = {n.lower(): html.unescape(v) for n, v in attr_re.findall(match.group("attrs"))}
+        kind = (attrs.get("data-cl-kind") or "").strip().lower()
+        body_text = _clean_text(_strip_tags(match.group("body")))
+        if kind == "updated" and "action required" not in body_text.lower():
+            continue
+        raw_title = (attrs.get("data-cl-title") or "").strip()
+        entry_slug = (attrs.get("id") or "").strip()
+        if not raw_title:
+            continue
+        ts_text = (attrs.get("data-cl-timestamp") or "").strip()
+        published_ts = 0
+        if ts_text:
+            try:
+                published_ts = int(dt.datetime.fromisoformat(ts_text.replace("Z", "+00:00")).timestamp())
+            except ValueError:
+                published_ts = 0
+        if not published_ts:
+            published_ts = _date_text_to_ts(attrs.get("data-cl-date") or "")
+        endpoints_raw = attrs.get("data-cl-endpoints") or ""
+        endpoint_ids: List[str] = []
+        if endpoints_raw:
+            try:
+                parsed_ep = json.loads(endpoints_raw)
+                if isinstance(parsed_ep, list):
+                    endpoint_ids = [str(ep.get("id") or "").strip() for ep in parsed_ep if isinstance(ep, dict) and ep.get("id")]
+            except ValueError:
+                endpoint_ids = []
+        retires_on = (attrs.get("data-cl-retires-on") or "").strip()
+        summary_parts = [body_text] if body_text else [raw_title]
+        if retires_on:
+            summary_parts.append(f"Retires on: {retires_on}")
+        if endpoint_ids:
+            summary_parts.append("Endpoints: " + ", ".join(endpoint_ids[:8]))
+        summary = " | ".join(part for part in summary_parts if part)[:1600]
+        target_url = (attrs.get("data-cl-url") or "").strip()
+        link = urljoin(base_url, target_url) if target_url else (f"{root_url}#{entry_slug}" if entry_slug else root_url)
+        guid = f"{root_url}#{entry_slug}" if entry_slug else link
+        label = kind_labels.get(kind, "更新")
+        entry = _make_entry(f"fal.ai {label}：{raw_title}"[:300], link, published_ts, summary)
+        entry["id"] = guid
+        entry["guid"] = guid
+        out.append(entry)
+    return _dedupe_entries(out)
