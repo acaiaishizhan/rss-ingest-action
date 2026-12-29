@@ -102,13 +102,15 @@ ENABLE_TRIAGE_SCORE_GATE = true
 TRIAGE_MIN_SCORE = 3.8
 SCREEN_PROVIDER =
 ARK_API_KEY =
+ARK_API_KEY_2 =
+ARK_API_KEY_3 =
 ARK_BASE_URL = https://ark.cn-beijing.volces.com/api/coding/v3
 ARK_MODEL = deepseek-v4-flash
 DEEPSEEK_SCREEN_MODEL =
 LOCAL_SCREEN_KEYWORDS_ADDENDUM_PATH =
 ```
 
-配置只从本项目的 `rss-ingest-local.env` 加载，不读取父目录的 `local.env` 或 `.env`。Ark key 归属在该文件中；默认主链走 Ark Coding Plan：`deepseek-v4-flash` 对应 `d`，本机关键词维护脚本的 `deepseek-v4-pro` 对应 `dsp`。若只在本机运行，并希望覆盖 Ark 模型，可设置：
+配置只从本项目的 `rss-ingest-local.env` 加载，不读取父目录的 `local.env` 或 `.env`。Ark key 归属在该文件中（`ARK_API_KEY_2`、`ARK_API_KEY_3` 可选，配置多把时平均轮询；某把 `AccountQuotaExceeded` 后本轮由剩余可用 key 平均分担，末尾 `[Usage]` 按槽位号记录调用与 token 用量）；默认主链走 Ark Coding Plan：`deepseek-v4-flash` 对应 `d`，本机关键词维护脚本的 `deepseek-v4-pro` 对应 `dsp`。若只在本机运行，并希望覆盖 Ark 模型，可设置：
 
 ```env
 ARK_API_KEY =

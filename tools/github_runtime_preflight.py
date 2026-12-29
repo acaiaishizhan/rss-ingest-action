@@ -32,6 +32,18 @@ REQUIRED_ENV = (
 )
 
 
+def _extract_ark_error_code(response: requests.Response) -> str:
+    try:
+        error_code = str(((response.json() or {}).get("error") or {}).get("code") or "").strip()
+        if error_code:
+            return error_code
+    except Exception:
+        pass
+    if "AccountQuotaExceeded" in (getattr(response, "text", "") or ""):
+        return "AccountQuotaExceeded"
+    return ""
+
+
 def validate_ark_keys(
     env: Mapping[str, str],
     *,
@@ -40,12 +52,17 @@ def validate_ark_keys(
     configured_keys = (
         ("ARK_API_KEY", str(env.get("ARK_API_KEY") or "").strip()),
         ("ARK_API_KEY_2", str(env.get("ARK_API_KEY_2") or "").strip()),
+        ("ARK_API_KEY_3", str(env.get("ARK_API_KEY_3") or "").strip()),
     )
     if not configured_keys[0][1]:
         raise RuntimeError("missing required GitHub Secrets: ARK_API_KEY")
     keys = tuple((name, value) for name, value in configured_keys if value)
-    if len(keys) > 1 and keys[0][1] == keys[1][1]:
-        raise RuntimeError("ARK_API_KEY and ARK_API_KEY_2 must be distinct")
+    seen_by_value: dict[str, str] = {}
+    for name, value in keys:
+        prior_name = seen_by_value.get(value)
+        if prior_name is not None:
+            raise RuntimeError(f"{prior_name} and {name} must be distinct")
+        seen_by_value[value] = name
 
     base_url = str(
         env.get("ARK_BASE_URL") or "https://ark.cn-beijing.volces.com/api/coding/v3"
@@ -59,7 +76,8 @@ def validate_ark_keys(
         "max_tokens": 8,
     }
 
-    healthy = []
+    healthy: list[str] = []
+    quota_exhausted: list[str] = []
     for name, api_key in keys:
         response = post(
             f"{base_url}/chat/completions",
@@ -71,10 +89,14 @@ def validate_ark_keys(
             timeout=60,
         )
         if response.status_code != 200:
-            try:
-                error_code = str((response.json().get("error") or {}).get("code") or "").strip()
-            except Exception:
-                error_code = ""
+            error_code = _extract_ark_error_code(response)
+            if response.status_code in (429, 400) and error_code == "AccountQuotaExceeded":
+                quota_exhausted.append(name)
+                print(
+                    f"Ark key quota exhausted: {name} "
+                    f"(HTTP {response.status_code} AccountQuotaExceeded)"
+                )
+                continue
             suffix = f" {error_code}" if error_code else ""
             raise RuntimeError(f"{name} failed: HTTP {response.status_code}{suffix}")
         try:
@@ -85,6 +107,10 @@ def validate_ark_keys(
         if not content:
             raise RuntimeError(f"{name} returned empty content")
         healthy.append(name)
+    if not healthy:
+        raise RuntimeError(
+            f"all configured Ark keys exceeded quota (AccountQuotaExceeded): {', '.join(quota_exhausted)}"
+        )
     return tuple(healthy)
 
 

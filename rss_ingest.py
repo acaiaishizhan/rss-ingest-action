@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import unquote, urljoin, urlparse
 
 import requests
@@ -76,6 +76,17 @@ DEPRECATED_PROVIDERS: set[str] = set()
 _RUN_LOG_LOCK = threading.Lock()
 _PROVIDER_KEY_ROTATION_LOCK = threading.Lock()
 _PROVIDER_KEY_ROTATION_INDEX: Dict[str, int] = {}
+_PROVIDER_QUOTA_EXHAUSTED_KEYS: Dict[str, set[str]] = {}
+_LLM_USAGE_LOCK = threading.Lock()
+_LLM_USAGE_TOTAL: Dict[str, int] = {
+    "calls": 0,
+    "usage_ok": 0,
+    "usage_missing": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_tokens": 0,
+}
+_LLM_USAGE_BY_SLOT: Dict[int, Dict[str, int]] = {}
 
 
 class _TeeStream:
@@ -1353,19 +1364,143 @@ def gemini_api_keys_source() -> List[str]:
     return [config.GEMINI_API_KEY] if config.GEMINI_API_KEY else []
 
 
+def ark_configured_key_slots() -> List[Tuple[int, str]]:
+    raw_slots = (
+        (1, getattr(config, "ARK_API_KEY", "")),
+        (2, getattr(config, "ARK_API_KEY_2", "")),
+        (3, getattr(config, "ARK_API_KEY_3", "")),
+    )
+    seen: set[str] = set()
+    slots: List[Tuple[int, str]] = []
+    for slot, raw_key in raw_slots:
+        key = str(raw_key or "").strip()
+        if key and key not in seen:
+            seen.add(key)
+            slots.append((slot, key))
+    return slots
+
+
 def ark_api_keys_source() -> List[str]:
-    keys = [config.ARK_API_KEY, getattr(config, "ARK_API_KEY_2", "")]
-    return list(dict.fromkeys(str(key or "").strip() for key in keys if str(key or "").strip()))
+    return [key for _, key in ark_configured_key_slots()]
 
 
-def round_robin_api_keys(provider: str, api_keys: List[str]) -> List[str]:
+def round_robin_api_keys(
+    provider: str,
+    api_keys: Sequence[str],
+    excluded: Optional[set[str]] = None,
+) -> Optional[str]:
     keys = list(dict.fromkeys(str(key or "").strip() for key in api_keys if str(key or "").strip()))
-    if len(keys) <= 1:
-        return keys
+    if not keys:
+        return None
+    skip = excluded or set()
     with _PROVIDER_KEY_ROTATION_LOCK:
-        index = _PROVIDER_KEY_ROTATION_INDEX.get(provider, 0) % len(keys)
-        _PROVIDER_KEY_ROTATION_INDEX[provider] = (index + 1) % len(keys)
-    return keys[index:] + keys[:index]
+        exhausted = _PROVIDER_QUOTA_EXHAUSTED_KEYS.get(provider, set())
+        n = len(keys)
+        cursor = _PROVIDER_KEY_ROTATION_INDEX.get(provider, 0) % n
+        for offset in range(n):
+            idx = (cursor + offset) % n
+            candidate = keys[idx]
+            if candidate not in exhausted and candidate not in skip:
+                _PROVIDER_KEY_ROTATION_INDEX[provider] = (idx + 1) % n
+                return candidate
+    return None
+
+
+def _mark_provider_key_quota_exhausted(provider: str, api_key: str) -> None:
+    if not api_key:
+        return
+    with _PROVIDER_KEY_ROTATION_LOCK:
+        _PROVIDER_QUOTA_EXHAUSTED_KEYS.setdefault(provider, set()).add(api_key)
+
+
+def _new_usage_bucket() -> Dict[str, int]:
+    return {
+        "calls": 0,
+        "usage_ok": 0,
+        "usage_missing": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_tokens": 0,
+    }
+
+
+def reset_llm_usage_stats() -> None:
+    with _LLM_USAGE_LOCK:
+        _LLM_USAGE_TOTAL.clear()
+        _LLM_USAGE_TOTAL.update(_new_usage_bucket())
+        _LLM_USAGE_BY_SLOT.clear()
+
+
+def _extract_ark_token_usage(response_data: Any) -> Optional[Tuple[int, int, int]]:
+    usage = response_data.get("usage") if isinstance(response_data, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    in_tok = usage.get("prompt_tokens")
+    out_tok = usage.get("completion_tokens")
+    if (
+        not isinstance(in_tok, int)
+        or isinstance(in_tok, bool)
+        or not isinstance(out_tok, int)
+        or isinstance(out_tok, bool)
+    ):
+        return None
+    details = usage.get("prompt_tokens_details")
+    cached_tok = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+    if not isinstance(cached_tok, int) or isinstance(cached_tok, bool):
+        cached_tok = 0
+    return in_tok, out_tok, cached_tok
+
+
+def _record_ark_usage(api_key: str, response_data: Any) -> None:
+    clean_key = str(api_key or "").strip()
+    slot = next((s for s, configured_key in ark_configured_key_slots() if configured_key == clean_key), 1)
+    extracted = _extract_ark_token_usage(response_data)
+    with _LLM_USAGE_LOCK:
+        slot_bucket = _LLM_USAGE_BY_SLOT.setdefault(slot, _new_usage_bucket())
+        _LLM_USAGE_TOTAL["calls"] += 1
+        slot_bucket["calls"] += 1
+        if extracted is None:
+            _LLM_USAGE_TOTAL["usage_missing"] += 1
+            slot_bucket["usage_missing"] += 1
+        else:
+            in_tok, out_tok, cached_tok = extracted
+            _LLM_USAGE_TOTAL["usage_ok"] += 1
+            _LLM_USAGE_TOTAL["input_tokens"] += in_tok
+            _LLM_USAGE_TOTAL["output_tokens"] += out_tok
+            _LLM_USAGE_TOTAL["cached_tokens"] += cached_tok
+            slot_bucket["usage_ok"] += 1
+            slot_bucket["input_tokens"] += in_tok
+            slot_bucket["output_tokens"] += out_tok
+            slot_bucket["cached_tokens"] += cached_tok
+
+
+def _format_usage_bucket(prefix: str, bucket: Dict[str, int]) -> List[str]:
+    p = f"{prefix}_" if prefix else ""
+    parts = [f"{p}calls={bucket['calls']}"]
+    if not prefix:
+        parts.append(f"usage_ok={bucket['usage_ok']}")
+    parts.extend(
+        [
+            f"{p}usage_missing={bucket['usage_missing']}",
+            f"{p}input_tokens={bucket['input_tokens']}",
+            f"{p}output_tokens={bucket['output_tokens']}",
+            f"{p}cached_tokens={bucket['cached_tokens']}",
+        ]
+    )
+    return parts
+
+
+def format_llm_usage_summary() -> str:
+    configured_slots = {slot for slot, _ in ark_configured_key_slots()}
+    with _LLM_USAGE_LOCK:
+        total_bucket = dict(_LLM_USAGE_TOTAL)
+        by_slot_copy = {slot: dict(bucket) for slot, bucket in _LLM_USAGE_BY_SLOT.items()}
+    all_slots = sorted(configured_slots | set(by_slot_copy.keys()))
+    parts = ["[Usage]", *_format_usage_bucket("", total_bucket)]
+    for slot in all_slots:
+        slot_bucket = by_slot_copy.get(slot, _new_usage_bucket())
+        parts.extend(_format_usage_bucket(f"key{slot}", slot_bucket))
+    return " ".join(parts)
 
 
 def gemini_auth_missing_message() -> str:
@@ -1783,6 +1918,10 @@ PROVIDERS: Dict[str, ProviderSpec] = {
 }
 
 
+def _is_account_quota_exceeded_response(resp: Any) -> bool:
+    return resp.status_code in (429, 400) and "AccountQuotaExceeded" in (getattr(resp, "text", "") or "")
+
+
 def _run_provider_chat(
     spec: ProviderSpec,
     article: Dict[str, Any],
@@ -1794,18 +1933,19 @@ def _run_provider_chat(
     suppress_notify: bool = False,
 ) -> Dict[str, Any]:
     if fixed_api_key is not None:
-        api_keys = [fixed_api_key]
+        configured_keys = [fixed_api_key] if fixed_api_key else []
     else:
-        api_keys = round_robin_api_keys(spec.name, spec.api_keys_source())
+        configured_keys = list(
+            dict.fromkeys(str(key or "").strip() for key in spec.api_keys_source() if str(key or "").strip())
+        )
 
     requires_auth = spec.requires_auth() if callable(spec.requires_auth) else spec.requires_auth
-    if requires_auth and not api_keys:
+    if requires_auth and not configured_keys:
         missing_message = gemini_auth_missing_message() if spec.name == "gemini" else f"missing {spec.api_key_env}"
         notify_auth_failure(spec.display_name, missing_message)
         return _failed_call(missing_message)
 
-    if not api_keys:
-        api_keys = [""]
+    use_empty_key = not configured_keys
 
     target_model = model_name or spec.default_model()
     prompt = build_prompt(article, system_prompt)
@@ -1824,9 +1964,32 @@ def _run_provider_chat(
     last_status_detail = ""
     http_retry_count = 0
     parse_fail_count = 0
+    dead_keys: set[str] = set()
+    failed_keys: set[str] = set()
 
     while True:
-        api_key = api_keys[0] if len(api_keys) == 1 else api_keys[http_retry_count % len(api_keys)]
+        if fixed_api_key is not None:
+            if fixed_api_key in dead_keys:
+                api_key = None
+            else:
+                api_key = fixed_api_key
+        elif use_empty_key:
+            api_key = ""
+        else:
+            api_key = round_robin_api_keys(spec.name, configured_keys, excluded=failed_keys)
+            if api_key is None and http_retry_count > 0 and failed_keys != dead_keys:
+                failed_keys = set(dead_keys)
+                api_key = round_robin_api_keys(spec.name, configured_keys, excluded=failed_keys)
+
+        if api_key is None:
+            if last_status_type in ("auth_error", "subscription_error"):
+                if not suppress_notify:
+                    notify_auth_failure(spec.display_name, last_status_detail)
+                return _failed_call(f"{last_status_type}: {last_status_detail}")
+            last_status_type = "rate_limit"
+            last_status_detail = last_status_detail or "HTTP 429: AccountQuotaExceeded"
+            break
+
         try:
             resp = _http_post(
                 url,
@@ -1838,24 +2001,24 @@ def _run_provider_chat(
             )
 
             response_text = getattr(resp, "text", "") or ""
+            if _is_account_quota_exceeded_response(resp):
+                if fixed_api_key is None:
+                    _mark_provider_key_quota_exhausted(spec.name, api_key)
+                dead_keys.add(api_key)
+                failed_keys.add(api_key)
+                last_status_type = "subscription_error" if resp.status_code == 400 else "rate_limit"
+                last_status_detail = response_snippet(resp)
+                continue
+
             key_scoped_failure = resp.status_code in (401, 403) or (
-                resp.status_code == 400
-                and any(
-                    marker in response_text
-                    for marker in (
-                        "InvalidSubscription",
-                        "AccountQuotaExceeded",
-                    )
-                )
+                resp.status_code == 400 and "InvalidSubscription" in response_text
             )
             if key_scoped_failure:
-                http_retry_count += 1
-                if len(api_keys) > 1 and http_retry_count < len(api_keys):
-                    continue
-                if not suppress_notify:
-                    notify_auth_failure(spec.display_name, response_snippet(resp))
-                failure_type = "auth_error" if resp.status_code in (401, 403) else "subscription_error"
-                return _failed_call(f"{failure_type}: {response_snippet(resp)}")
+                dead_keys.add(api_key)
+                failed_keys.add(api_key)
+                last_status_type = "auth_error" if resp.status_code in (401, 403) else "subscription_error"
+                last_status_detail = response_snippet(resp)
+                continue
 
             if resp.status_code == 400 and "SensitiveContentDetected" in (resp.text or ""):
                 return _failed_call("content_policy: SensitiveContentDetected")
@@ -1866,6 +2029,7 @@ def _run_provider_chat(
             if resp.status_code in (429, 500, 502, 503, 504):
                 last_status_type = "rate_limit" if resp.status_code == 429 else "server_error"
                 last_status_detail = response_snippet(resp)
+                failed_keys.add(api_key)
                 http_retry_count += 1
                 if http_retry_count >= http_retry_limit:
                     break
@@ -1879,7 +2043,14 @@ def _run_provider_chat(
                     log(f"[{spec.display_name}] bad status: {failure_detail}")
                 return _failed_call(failure_detail)
 
-            response_data = resp.json()
+            try:
+                response_data = resp.json()
+            except Exception:
+                if spec.name == "ark":
+                    _record_ark_usage(api_key, None)
+                raise
+            if spec.name == "ark":
+                _record_ark_usage(api_key, response_data)
             raw_text = spec.extract_text(response_data)
             if spec.response_cleanup is not None:
                 raw_text = spec.response_cleanup(raw_text)
@@ -1914,6 +2085,7 @@ def _run_provider_chat(
             last_err = exc
             if "timeout" in str(exc).lower():
                 last_status_type = "timeout"
+            failed_keys.add(api_key)
             http_retry_count += 1
             if http_retry_count >= http_retry_limit:
                 break
@@ -5315,6 +5487,7 @@ def retire_completed_retry_items(queue: List[Dict[str, Any]], source_states: Dic
         ]
 
 def _main(sopilot_receipt=None) -> int:
+    reset_llm_usage_stats()
     required = []
     if not config.FEISHU_APP_ID:
         required.append("FEISHU_APP_ID")
@@ -5600,6 +5773,7 @@ def _main(sopilot_receipt=None) -> int:
         f"source_state_failed={stats['source_state_update_failed']} "
         f"retry_pending={sum(len(state.get('updated_failed_items') or []) for state in source_states.values())}"
     )
+    log(format_llm_usage_summary())
     fatal_source_failures = source_failures_are_fatal(stats)
     if stats.get("sources_failed") and not fatal_source_failures:
         attempted_sources = int(stats.get("sources_processed", 0) or 0) + int(stats.get("sources_skipped", 0) or 0)

@@ -46,6 +46,7 @@ jobs:
           LLM_PROVIDER: ark
           ARK_API_KEY: ${{ secrets.ARK_API_KEY }}
           ARK_API_KEY_2: ${{ secrets.ARK_API_KEY_2 }}
+          ARK_API_KEY_3: ${{ secrets.ARK_API_KEY_3 }}
           ARK_BASE_URL: ${{ secrets.ARK_BASE_URL }}
           ARK_MODEL: deepseek-v4-pro
         run: |

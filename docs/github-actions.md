@@ -72,7 +72,7 @@ Action 设置 `RSS_SOURCE_MODE=github`。规则如下：
 ## GitHub LLM provider
 
 GitHub runner 使用 Ark Coding Plan 的 `ark-code-latest`，由控制台固定路由到 DeepSeek-V4-Flash 正式版。Secrets 为
-`ARK_API_KEY`、`ARK_API_KEY_2`、`ARK_BASE_URL`、`ARK_MODEL`。手动 preflight 会对两个 key 分别发起最小请求，任一 key 订阅失效、鉴权失败或返回空内容都会让预检失败。2026-07-15 曾因账户额度耗尽返回
+`ARK_API_KEY`、`ARK_API_KEY_2`、可选的 `ARK_API_KEY_3`、`ARK_BASE_URL`、`ARK_MODEL`。运行时对已配置的 key 轮询；某把返回 `AccountQuotaExceeded` 时本轮不再优先选它，剩余可用 key 继续平均分担，全部耗尽仍按原失败路径报错；每轮结束输出一行 `[Usage]`（调用次数、缺用量次数、输入/输出/缓存命中 token 及按槽位 `key1`–`key3` 拆分的统计，不输出 key 或指纹）。手动 preflight 会对所有已配置且互不相同的 key 逐把发起最小请求：单把 `AccountQuotaExceeded` 会指明对应槽位但只要至少还有一把可用即通过；全部额度耗尽，或任一 key 订阅失效（`InvalidSubscription`）、鉴权失败（401/403）或返回空内容都会让预检失败。2026-07-15 曾因账户额度耗尽返回
 `HTTP 429 AccountQuotaExceeded`，额度恢复并通过最小请求验证后已切回 Ark；
 `DEEPSEEK_API_KEY` 仅保留为需要人工切换时的应急 provider，不参与当前生产运行。
 
